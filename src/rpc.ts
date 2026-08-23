@@ -6,8 +6,10 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { assertValidEnvelope, type Envelope, type Item, type ProtocolCapabilities } from "@jobmatchme/bee-dance-core";
 import { BEE_PROTOCOL_VERSION_MANIFEST } from "@jobmatchme/bee-dance-schema";
+import { SpanStatusCode } from "@opentelemetry/api";
 import { loadWorkerRuntimeConfigFromEnv } from "./config.js";
 import * as log from "./log.js";
+import { extractTelemetryContext, type TelemetryCarrier, withSpan } from "./tracing.js";
 import type {
 	InternalWorkerRunRequest,
 	WorkerActorInput,
@@ -190,15 +192,29 @@ export function createWorkerBeePeer(
 		requester: Envelope["from"],
 	): Promise<void> {
 		try {
-			await runWorker(
-				request,
-				runtimeConfig,
-				async (event) => {
-					for (const envelope of mapEventToBeeEnvelopes(event, activeRun, requester, runtimeConfig)) {
-						writeEnvelope(output, envelope);
-					}
+			await withSpan(
+				"agent.run",
+				{
+					"bee.run.id": request.runId,
+					"bee.session.id": request.sessionId,
+					"bee.turn.id": request.turnId,
 				},
-				activeRun.controller.signal,
+				async (span) => {
+					await runWorker(
+						request,
+						runtimeConfig,
+						async (event) => {
+							if (event.type === "run.failed") {
+								span.setStatus({ code: SpanStatusCode.ERROR, message: event.error });
+							}
+							for (const envelope of mapEventToBeeEnvelopes(event, activeRun, requester, runtimeConfig)) {
+								writeEnvelope(output, envelope);
+							}
+						},
+						activeRun.controller.signal,
+					);
+				},
+				request.telemetryContext,
 			);
 		} catch (error) {
 			const message = activeRun.cancelRequested
@@ -307,6 +323,7 @@ function toWorkerRunRequest(envelope: Envelope, runId: string): InternalWorkerRu
 		: undefined;
 	const conversationId = typeof hints.conversationId === "string" ? hints.conversationId : envelope.sessionId;
 	const transport = typeof hints.transport === "string" ? hints.transport : undefined;
+	const telemetry = toTelemetryCarrier(hints.telemetry);
 	const actor: WorkerActorInput = actorHint || {
 		userId: envelope.from.id,
 		userName: envelope.from.id,
@@ -326,6 +343,7 @@ function toWorkerRunRequest(envelope: Envelope, runId: string): InternalWorkerRu
 			text: firstText,
 		},
 		attachments,
+		telemetryContext: extractTelemetryContext(telemetry),
 	};
 }
 
@@ -580,4 +598,14 @@ function isWorkerActorInput(value: unknown): value is WorkerActorInput {
 		typeof (value as { userId?: unknown }).userId === "string" &&
 		(!("email" in value) || typeof (value as { email?: unknown }).email === "string")
 	);
+}
+
+function toTelemetryCarrier(value: unknown): TelemetryCarrier | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const candidate = value as Record<string, unknown>;
+	const carrier: TelemetryCarrier = {};
+	if (typeof candidate.traceparent === "string") carrier.traceparent = candidate.traceparent;
+	if (typeof candidate.tracestate === "string") carrier.tracestate = candidate.tracestate;
+	if (typeof candidate.baggage === "string") carrier.baggage = candidate.baggage;
+	return Object.keys(carrier).length > 0 ? carrier : undefined;
 }

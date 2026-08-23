@@ -7,7 +7,9 @@
  * - optional docker-visible workspace root can be configured
  */
 
+import { SpanStatusCode } from "@opentelemetry/api";
 import { spawn } from "child_process";
+import { withSpan } from "./tracing.js";
 
 export type SandboxConfig = { type: "host" } | { type: "docker"; container: string; workspaceRoot: string };
 
@@ -55,7 +57,7 @@ function execSimple(cmd: string, args: string[]): Promise<string> {
 
 export function createExecutor(config: SandboxConfig, hostWorkingDir: string, dockerWorkingDir: string): Executor {
 	if (config.type === "host") {
-		return new HostExecutor(hostWorkingDir);
+		return new HostExecutor(hostWorkingDir, true);
 	}
 	return new DockerExecutor(config.container, dockerWorkingDir, config.workspaceRoot);
 }
@@ -77,9 +79,24 @@ export interface ExecResult {
 }
 
 class HostExecutor implements Executor {
-	constructor(private cwd: string) {}
+	constructor(
+		private cwd: string,
+		private traceExecution = true,
+	) {}
 
 	async exec(command: string, options?: ExecOptions): Promise<ExecResult> {
+		if (this.traceExecution) {
+			return withSpan("sandbox.exec", { "sandbox.type": "host" }, async (span) => {
+				const result = await this.execUntraced(command, options);
+				span.setAttribute("process.exit.code", result.code);
+				if (result.code !== 0) span.setStatus({ code: SpanStatusCode.ERROR, message: "Command failed" });
+				return result;
+			});
+		}
+		return this.execUntraced(command, options);
+	}
+
+	private async execUntraced(command: string, options?: ExecOptions): Promise<ExecResult> {
 		return new Promise((resolve, reject) => {
 			const shell = process.platform === "win32" ? "cmd" : "sh";
 			const shellArgs = process.platform === "win32" ? ["/c"] : ["-c"];
@@ -156,9 +173,14 @@ class DockerExecutor implements Executor {
 	) {}
 
 	async exec(command: string, options?: ExecOptions): Promise<ExecResult> {
-		const dockerCmd = `docker exec -w ${shellEscape(this.cwd)} ${this.container} sh -c ${shellEscape(command)}`;
-		const hostExecutor = new HostExecutor(process.cwd());
-		return hostExecutor.exec(dockerCmd, options);
+		return withSpan("sandbox.exec", { "sandbox.type": "docker" }, async (span) => {
+			const dockerCmd = `docker exec -w ${shellEscape(this.cwd)} ${this.container} sh -c ${shellEscape(command)}`;
+			const hostExecutor = new HostExecutor(process.cwd(), false);
+			const result = await hostExecutor.exec(dockerCmd, options);
+			span.setAttribute("process.exit.code", result.code);
+			if (result.code !== 0) span.setStatus({ code: SpanStatusCode.ERROR, message: "Command failed" });
+			return result;
+		});
 	}
 
 	getWorkspacePath(hostPath: string): string {

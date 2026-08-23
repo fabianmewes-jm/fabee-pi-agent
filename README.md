@@ -104,6 +104,14 @@ Primary variables:
 - `BEE_PI_AGENT_DBT_COMMAND` optional dbt executable path or command name for the built-in `dbt` tool
 - `BEE_PI_AGENT_DBT_TARGET` optional default dbt target for the built-in `dbt` tool
 - `BEE_PI_AGENT_SOCKET` optional Unix socket path, default `/var/run/bee/worker.sock`
+- `OTEL_SERVICE_NAME` OpenTelemetry service name, default `fabee-pi-agent`
+- `OTEL_EXPORTER_OTLP_ENDPOINT` OTLP/HTTP collector base URL, default `http://alloy-telemetry.observability.svc.cluster.local:4318`
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` optional full trace endpoint override
+- `OTEL_RESOURCE_ATTRIBUTES` optional standard OpenTelemetry resource attributes
+- `OTEL_SDK_DISABLED=true` disables trace export
+- `FABEE_LOG_INCLUDE_DETAILS=true` opts into diagnostic log details; details are omitted by default to reduce accidental disclosure
+
+Tracing records identifiers, timing, provider/model names, tool names, success, and errors. Prompts, full responses, tool arguments, command text, SQL results, and tool output are not recorded as span attributes.
 
 For OAuth-backed OpenAI usage with a `pi-ai` `auth.json`, use
 `BEE_PI_AGENT_MODEL_PROVIDER=openai-codex`. Plain `openai` expects an API key

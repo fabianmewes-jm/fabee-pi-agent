@@ -1,3 +1,5 @@
+import type { Context } from "@opentelemetry/api";
+
 export interface WorkerWorkspaceConfig {
 	rootDir: string;
 	cwd?: string;
@@ -81,6 +83,7 @@ export interface WorkerRunRequest {
 
 export interface InternalWorkerRunRequest extends WorkerRunRequest {
 	runId: string;
+	telemetryContext?: Context;
 }
 
 export interface WorkerSessionTranscriptEntry {

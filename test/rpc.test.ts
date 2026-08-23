@@ -191,6 +191,11 @@ describe("createWorkerBeePeer", () => {
 						hints: {
 							conversationId: "slack:T123:C123:1711111111_000100",
 							actor: { userId: "U123", userName: "gunnar", email: "gunnar@example.com" },
+							telemetry: {
+								traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+								tracestate: "vendor=value",
+								baggage: "tenant=test",
+							},
 						},
 					},
 				}),
@@ -210,6 +215,7 @@ describe("createWorkerBeePeer", () => {
 					}),
 					actor: expect.objectContaining({ userId: "U123", userName: "gunnar", email: "gunnar@example.com" }),
 					message: { text: "Inspect the worker." },
+					telemetryContext: expect.any(Object),
 				}),
 				expect.objectContaining({ workspace: expect.objectContaining({ rootDir: expect.any(String) }) }),
 				expect.any(Function),

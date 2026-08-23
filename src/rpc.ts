@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { assertValidEnvelope, type Envelope, type Item, type ProtocolCapabilities } from "@jobmatchme/bee-dance-core";
 import { BEE_PROTOCOL_VERSION_MANIFEST } from "@jobmatchme/bee-dance-schema";
-import { SpanStatusCode } from "@opentelemetry/api";
+import { SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { loadWorkerRuntimeConfigFromEnv } from "./config.js";
 import * as log from "./log.js";
 import { extractTelemetryContext, type TelemetryCarrier, withSpan } from "./tracing.js";
@@ -215,6 +215,7 @@ export function createWorkerBeePeer(
 					);
 				},
 				request.telemetryContext,
+				{ kind: SpanKind.SERVER },
 			);
 		} catch (error) {
 			const message = activeRun.cancelRequested

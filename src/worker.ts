@@ -8,6 +8,7 @@ import {
 	ModelRuntime,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { type Span, SpanStatusCode } from "@opentelemetry/api";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { appendFile, writeFile } from "fs/promises";
 import { homedir } from "os";
@@ -18,6 +19,7 @@ import * as log from "./log.js";
 import { createExecutor, parseSandboxArg, type SandboxConfig, validateSandbox } from "./sandbox.js";
 import { createToolLifecycleTracker } from "./tool-lifecycle.js";
 import { createWorkerTools } from "./tools/index.js";
+import { recordSpanError, startSpan, withSpan } from "./tracing.js";
 import type {
 	InternalWorkerRunRequest,
 	WorkerArtifactRef,
@@ -428,7 +430,7 @@ export async function runWorker(
 	assertRunRequest(requestValue);
 	const request = requestValue;
 
-	const logCtx = { runId: request.runId, sessionId: request.sessionId };
+	const logCtx = { runId: request.runId, sessionId: request.sessionId, turnId: request.turnId };
 	const workspaceRoot = ensureAbsolutePath(process.cwd(), runtimeConfig.workspace.rootDir);
 	const workingDir = ensureAbsolutePath(workspaceRoot, runtimeConfig.workspace.cwd || ".");
 	const stateDir = ensureAbsolutePath(workspaceRoot, runtimeConfig.workspace.stateDir || ".bee-pi-agent");
@@ -501,14 +503,16 @@ export async function runWorker(
 		executor,
 		artifactHandler: async (input) => {
 			const isBufferArtifact = "data" in input;
-			const artifact = await blobStore.putArtifact({
-				namespace: `artifacts/${request.sessionId}/${request.runId}`,
-				filePath: isBufferArtifact ? undefined : input.path,
-				data: isBufferArtifact ? input.data : undefined,
-				name: input.name || (isBufferArtifact ? undefined : basename(input.path)),
-				title: input.title,
-				mimeType: input.mimeType,
-			});
+			const artifact = await withSpan("artifact.persist", { "bee.run.id": request.runId }, () =>
+				blobStore.putArtifact({
+					namespace: `artifacts/${request.sessionId}/${request.runId}`,
+					filePath: isBufferArtifact ? undefined : input.path,
+					data: isBufferArtifact ? input.data : undefined,
+					name: input.name || (isBufferArtifact ? undefined : basename(input.path)),
+					title: input.title,
+					mimeType: input.mimeType,
+				}),
+			);
 			const registeredAt = new Date().toISOString();
 			await appendJsonlLine(
 				artifactsLogPath,
@@ -519,6 +523,7 @@ export async function runWorker(
 				createArtifactCreatedLogEntry(request.runId, request.sessionId, artifact),
 			);
 			pendingArtifacts.push(artifact);
+			log.logInfo(logCtx, "Artifact persisted");
 		},
 		request,
 		workspaceRoot,
@@ -598,6 +603,7 @@ export async function runWorker(
 	});
 
 	const toolLifecycle = createToolLifecycleTracker(tools);
+	const toolSpans = new Map<string, Span>();
 	const syncedCount = syncLogToSessionManager(sessionManager, sessionDir);
 	if (syncedCount > 0) {
 		agent.state.messages = sessionManager.buildSessionContext().messages;
@@ -609,13 +615,41 @@ export async function runWorker(
 	session.subscribe(async (event) => {
 		if (event.type === "tool_execution_start") {
 			const agentEvent = event as AgentEvent & { type: "tool_execution_start" };
-			await emit(eventSink, toolLifecycle.start(request.runId, agentEvent));
+			const lifecycleEvent = toolLifecycle.start(request.runId, agentEvent);
+			toolSpans.set(
+				agentEvent.toolCallId,
+				startSpan("tool.execute", {
+					"bee.run.id": request.runId,
+					"tool.name": agentEvent.toolName,
+					"tool.call.id": agentEvent.toolCallId,
+				}),
+			);
+			await emit(eventSink, lifecycleEvent);
+			log.logInfo(logCtx, `Tool execution started: ${agentEvent.toolName}`);
 			return;
 		}
 
 		if (event.type === "tool_execution_end") {
 			const agentEvent = event as AgentEvent & { type: "tool_execution_end" };
-			await emit(eventSink, toolLifecycle.complete(request.runId, agentEvent));
+			const lifecycleEvent = toolLifecycle.complete(request.runId, agentEvent);
+			const span = toolSpans.get(agentEvent.toolCallId);
+			toolSpans.delete(agentEvent.toolCallId);
+			if (span) {
+				span.setAttributes({
+					"tool.success": lifecycleEvent.success,
+					"tool.duration_ms": lifecycleEvent.durationMs,
+				});
+				if (!lifecycleEvent.success) {
+					span.setStatus({ code: SpanStatusCode.ERROR, message: "Tool execution failed" });
+				}
+				span.end();
+			}
+			await emit(eventSink, lifecycleEvent);
+			if (lifecycleEvent.success) {
+				log.logInfo(logCtx, `Tool execution completed: ${lifecycleEvent.toolName}`);
+			} else {
+				log.logWarning(logCtx, `Tool execution failed: ${lifecycleEvent.toolName}`);
+			}
 			return;
 		}
 
@@ -718,7 +752,20 @@ export async function runWorker(
 			"utf-8",
 		);
 
-		await session.prompt(userMessage, imageAttachments.length > 0 ? { images: imageAttachments } : undefined);
+		await withSpan(
+			"llm.generate",
+			{
+				"bee.run.id": request.runId,
+				"gen_ai.provider.name": model.provider,
+				"gen_ai.request.model": model.id,
+			},
+			async (span) => {
+				await session.prompt(userMessage, imageAttachments.length > 0 ? { images: imageAttachments } : undefined);
+				if (stopReason === "error") {
+					span.setStatus({ code: SpanStatusCode.ERROR, message: "Model generation failed" });
+				}
+			},
+		);
 
 		const messages = session.messages;
 		const lastAssistantEntry = [...sessionManager.getEntries()]
@@ -763,6 +810,8 @@ export async function runWorker(
 			await flushPendingArtifacts(finalAssistantMessageId);
 		}
 
+		log.logInfo(logCtx, "Worker run completed");
+
 		await emit(eventSink, {
 			type: "run.completed",
 			runId: request.runId,
@@ -782,6 +831,11 @@ export async function runWorker(
 		});
 		await emit(eventSink, { type: "run.failed", runId: request.runId, error: message });
 	} finally {
+		for (const span of toolSpans.values()) {
+			recordSpanError(span, new Error("Tool execution ended without a completion event"));
+			span.end();
+		}
+		toolSpans.clear();
 		for (const attachment of materializedAttachments) {
 			await attachment.cleanup?.();
 		}

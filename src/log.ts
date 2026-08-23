@@ -1,39 +1,40 @@
-import chalk from "chalk";
+import { activeTraceFields } from "./tracing.js";
 
 export interface RunLogContext {
 	runId: string;
 	sessionId: string;
+	turnId?: string;
 }
 
-function timestamp(): string {
-	const now = new Date();
-	const hh = String(now.getHours()).padStart(2, "0");
-	const mm = String(now.getMinutes()).padStart(2, "0");
-	const ss = String(now.getSeconds()).padStart(2, "0");
-	return `[${hh}:${mm}:${ss}]`;
-}
+type LogLevel = "info" | "warn" | "error";
 
-function formatContext(ctx: RunLogContext): string {
-	return `[run:${ctx.runId} session:${ctx.sessionId}]`;
+function writeLog(level: LogLevel, ctx: RunLogContext | "system", message: string, details?: string): void {
+	const entry: Record<string, unknown> = {
+		timestamp: new Date().toISOString(),
+		level,
+		service_name: process.env.OTEL_SERVICE_NAME || "fabee-pi-agent",
+		...activeTraceFields(),
+	};
+	if (ctx !== "system") {
+		entry.run_id = ctx.runId;
+		entry.session_id = ctx.sessionId;
+		if (ctx.turnId) entry.turn_id = ctx.turnId;
+	}
+	entry.message = message;
+	if (details && process.env.FABEE_LOG_INCLUDE_DETAILS?.toLowerCase() === "true") {
+		entry.details = details;
+	}
+	console.error(JSON.stringify(entry));
 }
 
 export function logInfo(ctx: RunLogContext | "system", message: string): void {
-	const prefix = ctx === "system" ? "[system]" : formatContext(ctx);
-	console.error(chalk.blue(`${timestamp()} ${prefix} ${message}`));
+	writeLog("info", ctx, message);
 }
 
 export function logWarning(ctx: RunLogContext | "system", message: string, details?: string): void {
-	const prefix = ctx === "system" ? "[system]" : formatContext(ctx);
-	console.error(chalk.yellow(`${timestamp()} ${prefix} ${message}`));
-	if (details) {
-		console.error(chalk.dim(details));
-	}
+	writeLog("warn", ctx, message, details);
 }
 
 export function logError(ctx: RunLogContext | "system", message: string, details?: string): void {
-	const prefix = ctx === "system" ? "[system]" : formatContext(ctx);
-	console.error(chalk.red(`${timestamp()} ${prefix} ${message}`));
-	if (details) {
-		console.error(chalk.dim(details));
-	}
+	writeLog("error", ctx, message, details);
 }

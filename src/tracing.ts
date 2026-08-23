@@ -5,6 +5,7 @@ import {
 	propagation,
 	ROOT_CONTEXT,
 	type Span,
+	type SpanOptions,
 	SpanStatusCode,
 	trace,
 } from "@opentelemetry/api";
@@ -61,8 +62,13 @@ export function activeTraceFields(): { trace_id?: string; span_id?: string } {
 	return { trace_id: spanContext.traceId, span_id: spanContext.spanId };
 }
 
-export function startSpan(name: string, attributes: Attributes, parentContext: Context = context.active()): Span {
-	return tracer.startSpan(name, { attributes }, parentContext);
+export function startSpan(
+	name: string,
+	attributes: Attributes,
+	parentContext: Context = context.active(),
+	options: SpanOptions = {},
+): Span {
+	return tracer.startSpan(name, { ...options, attributes }, parentContext);
 }
 
 export async function withSpan<T>(
@@ -70,8 +76,9 @@ export async function withSpan<T>(
 	attributes: Attributes,
 	fn: (span: Span) => Promise<T>,
 	parentContext: Context = context.active(),
+	options: SpanOptions = {},
 ): Promise<T> {
-	const span = startSpan(name, attributes, parentContext);
+	const span = startSpan(name, attributes, parentContext, options);
 	try {
 		return await context.with(trace.setSpan(parentContext, span), () => fn(span));
 	} catch (error) {

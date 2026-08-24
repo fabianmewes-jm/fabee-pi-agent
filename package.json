@@ -22,7 +22,7 @@
 		"@earendil-works/pi-agent-core": "^0.83.0",
 		"@earendil-works/pi-ai": "^0.83.0",
 		"@earendil-works/pi-coding-agent": "^0.83.0",
-		"@jobmatchme/bee-dance-core": "0.1.5",
+		"@jobmatchme/bee-dance-core": "0.1.7",
 		"@jobmatchme/bee-dance-schema": "0.2.3",
 		"@napi-rs/canvas": "^1.0.0",
 		"@opentelemetry/api": "^1.9.1",
